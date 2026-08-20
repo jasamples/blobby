@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Blobby Must Die</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    body {
+      background: #0d0f1c;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+
+    canvas {
+      display: block;
+      cursor: pointer;
+    }
+
+    #hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      user-select: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      color: #fff;
+      text-align: center;
+    }
+
+    .label {
+      font-size: 13px;
+      letter-spacing: 4px;
+      opacity: .55;
+    }
+
+    #stats {
+      position: fixed;
+      right: 22px;
+      bottom: 90px;
+      pointer-events: none;
+      user-select: none;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      color: #fff;
+      text-align: right;
+    }
+
+    #score {
+      font-size: 44px;
+      font-weight: 800;
+      line-height: 1;
+      text-shadow: 0 0 24px rgba(255, 170, 120, .6);
+    }
+
+    #best {
+      font-size: 14px;
+      opacity: .5;
+      margin-top: 6px;
+    }
+
+    #punches {
+      font-size: 13px;
+      opacity: .4;
+      margin-top: 2px;
+    }
+
+    #combo {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: #ffe07a;
+      text-shadow: 0 0 16px rgba(255, 224, 122, .8);
+      margin-top: 28px;
+      opacity: 0;
+      transition: opacity .15s ease-out;
+    }
+
+    #hint {
+      position: fixed;
+      bottom: 34px;
+      width: 100%;
+      text-align: center;
+      color: #fff;
+      opacity: .6;
+      font-size: 15px;
+      pointer-events: none;
+      animation: bob 1.6s ease-in-out infinite;
+    }
+
+    @keyframes bob {
+
+      0%,
+      100% {
+        transform: translateY(0)
+      }
+
+      50% {
+        transform: translateY(-6px)
+      }
+    }
+
+    kbd {
+      background: #2a2f45;
+      border: 1px solid #454b6b;
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-family: monospace;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="hud">
+    <div id="combo">COMBO ×1</div>
+  </div>
+  <div id="stats">
+    <div class="label">SCORE</div>
+    <div id="score">0</div>
+    <div id="best">BEST 0</div>
+    <div id="punches">0 PUNCHES</div>
+  </div>
+  <div id="hint">Tap the blob &nbsp;•&nbsp; or mash <kbd>Space</kbd></div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+    // ---------- Renderer / scene / camera ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
+    camera.position.set(0, 0.6, 6.4);
+    camera.lookAt(0, 0.1, 0);
+
+    // ---------- Background gradient ----------
+    scene.add(new THREE.Mesh(
+      new THREE.SphereGeometry(60, 32, 32),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        uniforms: {
+          top: { value: new THREE.Color(0x2b3358) },
+          bottom: { value: new THREE.Color(0x0b0d1a) }
+        },
+        vertexShader: `varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+        fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 bottom;
+        void main(){ float h=normalize(vP).y*0.5+0.5; gl_FragColor=vec4(mix(bottom,top,h),1.0); }`
+      })
+    ));
+
+    // ---------- Lights ----------
+    scene.add(new THREE.HemisphereLight(0xfff2e8, 0x3a3f66, 0.9));
+    const key = new THREE.DirectionalLight(0xffffff, 1.5);
+    key.position.set(3, 5, 4); key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 20 });
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0x9ec5ff, 0.5); fill.position.set(-4, 1, -2); scene.add(fill);
+    const rim = new THREE.PointLight(0xff9ecf, 40, 30); rim.position.set(0, 2, -5); scene.add(rim);
+    const front = new THREE.PointLight(0xffffff, 12, 20); front.position.set(0, 1, 5); scene.add(front);
+
+    // ---------- Ground (shadow catcher) ----------
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.ShadowMaterial({ opacity: 0.32 })
+    );
+    floor.rotation.x = -Math.PI / 2; floor.position.y = -1.75; floor.receiveShadow = true;
+    scene.add(floor);
+
+    // ---------- The blob (deformable body) ----------
+    const HOME = new THREE.Vector3(0, 0, 0);   // current rest point; nudged around by punches, drifts back to center
+    const WANDER_MAX = 1.7;                    // how far blobby is allowed to wander from center
+    const bodyGroup = new THREE.Group(); scene.add(bodyGroup);
+
+    const geo = new THREE.SphereGeometry(1.4, 48, 48);
+    const posAttr = geo.attributes.position;
+    const vertRest = Float32Array.from(posAttr.array);   // home shape
+    const vertPos = posAttr.array;                        // live positions (same buffer)
+    const vertVel = new Float32Array(vertPos.length);     // velocity
+    const COUNT = posAttr.count;
+
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffb38f, roughness: 0.35, metalness: 0.0,
+      clearcoat: 0.7, clearcoatRoughness: 0.45,
+      emissive: 0xff8a5a, emissiveIntensity: 0.08, sheen: 0.6, sheenColor: 0xfff0e0
+    });
+    const blob = new THREE.Mesh(geo, bodyMat);
+    blob.castShadow = true; blob.receiveShadow = true;
+    bodyGroup.add(blob);
+
+    // ---------- Face ----------
+    const face = new THREE.Group(); bodyGroup.add(face);
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
+    const pupilMat = new THREE.MeshStandardMaterial({ color: 0x2a2233, roughness: 0.3 });
+    const cheekMat = new THREE.MeshStandardMaterial({ color: 0xff7ea0, roughness: 0.6, transparent: true, opacity: 0.55 });
+    const mouthMat = new THREE.MeshStandardMaterial({ color: 0x5a2233, roughness: 0.4 });
+
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.26, 24, 24), whiteMat); eyeL.position.set(-0.40, 0.38, 1.12);
+    const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.26, 24, 24), whiteMat); eyeR.position.set(0.40, 0.38, 1.12);
+    const pupL = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), pupilMat); pupL.position.set(-0.40, 0.38, 1.34);
+    const pupR = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), pupilMat); pupR.position.set(0.40, 0.38, 1.34);
+    const cheekL = new THREE.Mesh(new THREE.CircleGeometry(0.20, 24), cheekMat); cheekL.position.set(-0.82, -0.02, 0.90);
+    const cheekR = new THREE.Mesh(new THREE.CircleGeometry(0.20, 24), cheekMat); cheekR.position.set(0.82, -0.02, 0.90);
+    const mouth = new THREE.Mesh(new THREE.CircleGeometry(0.24, 32), mouthMat); mouth.position.set(0, -0.30, 1.14); mouth.scale.x = 0.75;
+    face.add(eyeL, eyeR, pupL, pupR, cheekL, cheekR, mouth);
+
+    // ---------- Particles (InstancedMesh pool) ----------
+    const PMAX = 80;
+    const pGeo = new THREE.SphereGeometry(0.07, 8, 8);
+    const pMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const particles = new THREE.InstancedMesh(pGeo, pMat, PMAX);
+    particles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // instances move independently every frame; a single cached bounding sphere would go stale and get the whole pool culled
+    particles.frustumCulled = false;
+    particles.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(PMAX * 3), 3);
+    const pPos = new Float32Array(PMAX * 3);
+    const pVel = new Float32Array(PMAX * 3);
+    const pLife = new Float32Array(PMAX);
+    let pIdx = 0;
+    const pColorPool = [new THREE.Color(0xffd9b8), new THREE.Color(0xffffff), new THREE.Color(0xffb0c8), new THREE.Color(0xffe07a)];
+    scene.add(particles);
+
+    const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpS = new THREE.Vector3();
+    function spawnBurst(worldPoint, normal, power = 1) {
+      for (let k = 0; k < 22; k++) {
+        const i = (pIdx++) % PMAX;
+        pPos[i * 3] = worldPoint.x + (Math.random() - .5) * 0.1;
+        pPos[i * 3 + 1] = worldPoint.y + (Math.random() - .5) * 0.1;
+        pPos[i * 3 + 2] = worldPoint.z + (Math.random() - .5) * 0.1;
+        const r = Math.random();
+        pVel[i * 3] = (normal.x * (4 + r * 4) + (Math.random() - .5) * 5) * power;
+        pVel[i * 3 + 1] = (normal.y * (4 + r * 4) + (Math.random() - .5) * 5 + 2) * power;
+        pVel[i * 3 + 2] = (normal.z * (4 + r * 4) + (Math.random() - .5) * 5) * power;
+        pLife[i] = 1;
+        const c = pColorPool[(Math.random() * pColorPool.length) | 0];
+        particles.instanceColor.setXYZ(i, c.r, c.g, c.b);
+      }
+      particles.instanceColor.needsUpdate = true;
+    }
+
+    // ---------- Game state ----------
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const comboEl = document.getElementById('combo');
+    const punchesEl = document.getElementById('punches');
+    const hintEl = document.getElementById('hint');
+    let score = 0;
+    let punches = 0;
+    let best = Number(localStorage.getItem('punchBlobBest') || 0);
+    bestEl.textContent = 'BEST ' + best;
+
+    // ---------- Combo ----------
+    const COMBO_WINDOW = 0.9;   // seconds allowed between hits to keep the streak alive
+    let combo = 0;
+    let comboTimer = 0;
+
+    const pVelBody = new THREE.Vector3();   // body position velocity
+    const angVel = new THREE.Vector3();   // body angular velocity
+    const identity = new THREE.Quaternion();
+    let scale = 1, scaleVel = 0;             // whole-blob squish
+    let pain = 0;                            // face "ouch" 0..1
+    let shake = 0;                           // camera shake
+
+    // ---------- Punch ----------
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const worldNormal = new THREE.Vector3();
+
+    function punch(clientX, clientY) {
+      ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObject(blob);
+      if (!hits.length) return;
+
+      const h = hits[0];
+      const wp = h.point;
+      worldNormal.copy(h.face.normal).transformDirection(blob.matrixWorld);
+
+      // punch counter (raw hits, unaffected by combo/score)
+      punches++;
+      punchesEl.textContent = punches + ' PUNCHES';
+
+      // combo streak (consecutive hits inside the window escalate the multiplier)
+      combo = comboTimer > 0 ? combo + 1 : 1;
+      comboTimer = COMBO_WINDOW;
+      // punches start soft and ramp up harder the longer the streak runs
+      const power = 0.65 + Math.min(combo - 1, 10) * 0.115;
+
+      // 1) dent the surface near the hit (inward -> springs back past rest = flop)
+      const lh = blob.worldToLocal(wp.clone());
+      const R = 0.95, S = 30 * power;
+      for (let i = 0; i < COUNT; i++) {
+        const i3 = i * 3;
+        const dx = vertPos[i3] - lh.x, dy = vertPos[i3 + 1] - lh.y, dz = vertPos[i3 + 2] - lh.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < R) {
+          const fall = (1 - d / R); const w = fall * fall * S;
+          const len = Math.sqrt(vertPos[i3] ** 2 + vertPos[i3 + 1] ** 2 + vertPos[i3 + 2] ** 2) || 1;
+          vertVel[i3] -= (vertPos[i3] / len) * w;
+          vertVel[i3 + 1] -= (vertPos[i3 + 1] / len) * w;
+          vertVel[i3 + 2] -= (vertPos[i3 + 2] / len) * w;
+          vertVel[i3] += (Math.random() - .5) * w * 0.3;
+          vertVel[i3 + 1] += (Math.random() - .5) * w * 0.3;
+        }
+      }
+
+      // 2) whole body boing + spin (scales up with combo for extra punch)
+      pVelBody.addScaledVector(worldNormal, 5.0 * power);
+      pVelBody.x += (Math.random() - .5) * 4 * power;
+      pVelBody.y += ((Math.random() - .5) * 3 + 1.5) * power;
+      pVelBody.z += (Math.random() - .5) * 4 * power;
+      angVel.set((Math.random() - .5) * 14 * power, (Math.random() - .5) * 14 * power, (Math.random() - .5) * 10 * power);
+
+      // scoot blobby's rest spot away from the hit so he has to be chased down, staying clamped on-screen
+      HOME.x += pVelBody.x * 0.16;
+      HOME.y += pVelBody.y * 0.12;
+      const homeR = Math.hypot(HOME.x, HOME.y);
+      if (homeR > WANDER_MAX) { HOME.x *= WANDER_MAX / homeR; HOME.y *= WANDER_MAX / homeR; }
+
+      // 3) squish pop
+      scaleVel -= 5 * power;
+
+      // 4) juice
+      pain = 1;
+      shake = Math.min(1, shake + 0.5 + Math.min(combo - 1, 10) * 0.03);
+      spawnBurst(wp, worldNormal, power);
+      if (combo > 0 && combo % 5 === 0) spawnBurst(wp, worldNormal, power);
+
+      // 5) score (streaks are worth more per hit)
+      score += combo;
+      scoreEl.textContent = score;
+      scoreEl.animate(
+        [{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }],
+        { duration: 220, easing: 'ease-out' }
+      );
+      if (punches === 1) hintEl.style.opacity = 0.3;
+
+      comboEl.textContent = 'COMBO ×' + combo;
+      comboEl.style.opacity = combo > 1 ? 1 : 0;
+      comboEl.animate(
+        [{ transform: 'scale(1.5)' }, { transform: 'scale(1)' }],
+        { duration: 200, easing: 'ease-out' }
+      );
+
+      if (score > best) {
+        best = score;
+        bestEl.textContent = 'BEST ' + best;
+        localStorage.setItem('punchBlobBest', best);
+      }
+    }
+
+    // ---------- Input ----------
+    renderer.domElement.addEventListener('pointerdown', e => punch(e.clientX, e.clientY));
+    addEventListener('keydown', e => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        punch(innerWidth / 2 + (Math.random() - .5) * innerWidth * 0.4, innerHeight / 2 + (Math.random() - .5) * innerHeight * 0.2);
+      }
+    });
+
+    // ---------- Physics update ----------
+    function updateSprings(dt) {
+      const k = 190, damp = 8.5;
+      for (let i = 0; i < vertPos.length; i++) {
+        const acc = (vertRest[i] - vertPos[i]) * k - vertVel[i] * damp;
+        vertVel[i] += acc * dt;
+        vertPos[i] += vertVel[i] * dt;
+      }
+      posAttr.needsUpdate = true;
+      geo.computeVertexNormals();
+    }
+
+    // ---------- Loop ----------
+    let last = performance.now();
+    let t = 0;
+    function animate() {
+      requestAnimationFrame(animate);
+      const now = performance.now();
+      let dt = Math.min((now - last) / 1000, 1 / 30); last = now; t += dt;
+
+      // vertex springs (2 substeps for smoothness)
+      updateSprings(dt / 2); updateSprings(dt / 2);
+
+      // combo streak decay -> reset once the window since the last hit elapses
+      if (comboTimer > 0) {
+        comboTimer -= dt;
+        if (comboTimer <= 0) {
+          combo = 0;
+          comboEl.style.opacity = 0;
+        }
+      }
+
+      // idle breathing + slow bob so it feels alive
+      const idle = Math.sin(t * 1.4) * 0.015;
+
+      // rest spot drifts back to center between hits, so wandering isn't permanent
+      HOME.x *= Math.exp(-0.6 * dt);
+      HOME.y *= Math.exp(-0.6 * dt);
+
+      // body position spring -> HOME
+      pVelBody.addScaledVector(new THREE.Vector3().subVectors(HOME, bodyGroup.position), 40 * dt);
+      pVelBody.multiplyScalar(Math.exp(-5 * dt));
+      bodyGroup.position.addScaledVector(pVelBody, dt);
+      bodyGroup.position.y += Math.sin(t * 1.6) * 0.02;
+
+      // rotation integrate + settle
+      const a = angVel.length();
+      if (a > 1e-4) {
+        const axis = tmpS.copy(angVel).normalize();
+        bodyGroup.rotateOnAxis(axis, a * dt);
+      }
+      angVel.multiplyScalar(Math.exp(-3 * dt));
+      bodyGroup.quaternion.slerp(identity, 1 - Math.exp(-1.6 * dt));
+
+      // whole-blob squish spring
+      const sAcc = (1 - scale) * 120 - scaleVel * 9;
+      scaleVel += sAcc * dt; scale += scaleVel * dt;
+      bodyGroup.scale.setScalar(scale + idle);
+
+      // face expression (pain)
+      pain = Math.max(0, pain - dt * 2.4);
+      const squint = 1 - pain * 0.55;
+      eyeL.scale.set(1, squint, 1); eyeR.scale.set(1, squint, 1);
+      const pupilS = 1 - pain * 0.4;
+      pupL.scale.setScalar(pupilS); pupR.scale.setScalar(pupilS);
+      mouth.scale.set(0.75 + pain * 1.2, 0.75 + pain * 1.6, 1);
+      bodyMat.emissiveIntensity = 0.08 + pain * 0.45;
+
+      // particles
+      for (let i = 0; i < PMAX; i++) {
+        if (pLife[i] <= 0) {
+          tmpM.compose(new THREE.Vector3(0, -999, 0), tmpQ, tmpS.set(0, 0, 0));
+          particles.setMatrixAt(i, tmpM); continue;
+        }
+        pLife[i] -= dt * 1.6;
+        pPos[i * 3] += pVel[i * 3] * dt;
+        pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt;
+        pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+        pVel[i * 3] *= 0.96; pVel[i * 3 + 1] -= 9 * dt; pVel[i * 3 + 2] *= 0.96;
+        const s = Math.max(0, pLife[i]);
+        tmpM.compose(
+          new THREE.Vector3(pPos[i * 3], pPos[i * 3 + 1], pPos[i * 3 + 2]),
+          tmpQ, tmpS.set(s, s, s)
+        );
+        particles.setMatrixAt(i, tmpM);
+      }
+      particles.instanceMatrix.needsUpdate = true;
+
+      // camera shake
+      shake = Math.max(0, shake - dt * 3);
+      camera.position.x = Math.sin(t * 40) * 0.05 * shake;
+      camera.position.y = 0.6 + Math.cos(t * 50) * 0.05 * shake;
+      camera.lookAt(0, 0.1, 0);
+
+      composer.render();
+    }
+
+    // ---------- Postprocessing (soft bloom) ----------
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.7, 0.85, 0.55);
+    composer.addPass(bloom);
+
+    // ---------- Resize ----------
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      composer.setSize(innerWidth, innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+
+</html>
